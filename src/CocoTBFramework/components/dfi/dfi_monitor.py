@@ -45,6 +45,10 @@ _CMD_DECODE = {
     (0, 1, 0): DRAMCommand.PRE,
     (0, 0, 1): DRAMCommand.REF,
     (0, 0, 0): DRAMCommand.MRS,
+    # DDR3 ZQ calibration (JESD79-3F Table 67): ZQCS here; A10 = 1 makes it
+    # ZQCL, which needs the address bus, so DFISlavePHY refines it. DDR2
+    # reserves this encoding, so no DDR2 controller drives it.
+    (1, 1, 0): DRAMCommand.ZQCS,
     (1, 1, 1): DRAMCommand.NOP,
 }
 

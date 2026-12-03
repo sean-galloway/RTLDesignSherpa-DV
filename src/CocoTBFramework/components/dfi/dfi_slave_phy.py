@@ -348,6 +348,10 @@ class DFISlavePHY(_DFIBusAccessMixin, BusMonitor):
         # MRW (MRS) command so tests can verify the controller's init sequence
         # programmed the expected registers (esp. LPDDR2 MR63/10/1/2/3).
         self.mode_regs: dict = {}
+        # DDR2/DDR3 MRS writes in issue order, (cycle, BA, address): the init
+        # order check reads this (JESD79-3F: MR2, MR3, MR1, MR0, then ZQCL).
+        self.mrs_log: list = []
+        self._last_zq = None
 
         # Strict write-timing mode (opt-in). The default BFM is lenient: it
         # FIFO-commits each write beat on ANY wrdata_en cycle, so a controller
@@ -803,6 +807,21 @@ class DFISlavePHY(_DFIBusAccessMixin, BusMonitor):
             self._last_pre.clear()
             self._last_act.clear()
 
+        # DDR3 ZQ calibration (JESD79-3F 5.5): every bank precharged when it
+        # issues, and no other command inside tZQCS / tZQCL after it.
+        if cmd in (DRAMCommand.ZQCS, DRAMCommand.ZQCL):
+            if any(b.row is not None for b in self.dram.banks):
+                self.jedec_violations.append({
+                    "rule": "ZQ_bank_open", "cmd": cmd.name, "bank": bank,
+                    "cycle": cycle, "prev_cycle": cycle, "gap": 0,
+                    "required": 0})
+            self._last_zq = (cycle, cmd)
+        elif self._last_zq is not None and cmd != DRAMCommand.NOP:
+            zq_cycle, zq_cmd = self._last_zq
+            key = "tZQCS" if zq_cmd == DRAMCommand.ZQCS else "tZQCL"
+            if key in t and cycle - zq_cycle < t[key]:
+                _viol(key, zq_cycle, t[key])
+
     def _handle_command(self, cmd: DRAMCommand,
                         phase_override: Optional[int] = None) -> None:
         # phase_override: when the faithful multi-command decoder handles several
@@ -842,6 +861,11 @@ class DFISlavePHY(_DFIBusAccessMixin, BusMonitor):
         cycle = self.dram.cycle  # cycle as the dram model sees it
         cwl = self.dram.timings.CWL
         cl  = self.dram.timings.CL
+
+        # DDR3 ZQ: the (ras, cas, we) decode cannot see A10; ZQCL is ZQCS
+        # with A10 set (JESD79-3F Table 67).
+        if cmd == DRAMCommand.ZQCS and not self._uses_ca_bus() and addr & (1 << 10):
+            cmd = DRAMCommand.ZQCL
 
         self.cmd_counts[cmd] = self.cmd_counts.get(cmd, 0) + 1
         self._jedec_audit(cmd, bank, cycle)
@@ -962,12 +986,16 @@ class DFISlavePHY(_DFIBusAccessMixin, BusMonitor):
         elif cmd == DRAMCommand.MRS:
             # Record MRW {index: data} for init verification. CA-bus
             # protocols carry mr_addr/mr_data in the decoded args; skip
-            # MRR (a read, which writes nothing).
+            # MRR (a read, which writes nothing). DDR2/DDR3 MRS: BA selects
+            # the mode register, the address bus is its value.
             if self._uses_ca_bus():
                 _a = (self._ca_args if self._ca_streams is not None
                       else getattr(self, "_lpddr_args", {})) or {}
                 if not _a.get("is_mrr"):
                     self.mode_regs[_a.get("mr_addr", 0)] = _a.get("mr_data", 0)
+            else:
+                self.mode_regs[bank] = addr
+                self.mrs_log.append((cycle, bank, addr))
         # NOP: ignored (just kept in cmd_counts)
 
     def _pending_auto_pre(self, bank: int, phase: int = 0) -> None:

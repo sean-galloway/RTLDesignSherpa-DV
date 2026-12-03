@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Added
+
+- **DDR3 ZQ calibration and MRS in the DFI slave PHY** (for the
+  RTLDesignSherpa gabbro DDR3 product). `(ras, cas, we) = (1, 1, 0)` now
+  decodes as ZQCS, refined to ZQCL when A10 is set (JESD79-3F Table 67); it
+  decoded as NOP, so a controller's ZQ commands were invisible. With
+  `jedec_timings`, a ZQ issued while any bank is open is reported
+  (`ZQ_bank_open`), and any command inside `tZQCS` / `tZQCL` after one is a
+  violation. DDR2 / DDR3 MRS now record `mode_regs[BA] = address` and append
+  `(cycle, BA, address)` to `mrs_log`, so a test can check the JEDEC init
+  order; before, only CA-bus MRW was recorded.
+
 ### Fixed
 
 - **DFI DRAM model checks tRP in CK at a DFI ratio above 1:1** (an

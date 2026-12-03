@@ -37,6 +37,7 @@ from CocoTBFramework.components.dfi.dfi_slave_phy import (
     (0, 1, 0, DRAMCommand.PRE),
     (0, 0, 1, DRAMCommand.REF),
     (0, 0, 0, DRAMCommand.MRS),
+    (1, 1, 0, DRAMCommand.ZQCS),   # DDR3; A10 = 1 (ZQCL) is refined by the PHY
     (1, 1, 1, DRAMCommand.NOP),
 ])
 def test_decode_phase0_single_bit(ras, cas, we, cmd):
@@ -188,3 +189,14 @@ def test_decode_all_phases_row_alone_on_phase1():
     # a word carrying only the row command: phase 0 deselected (cs_n=1)
     got = decode_all_phases(0b01, 0b01, 0b11, 0b11, 2)
     assert got == [(1, DRAMCommand.ACT)]
+
+
+def test_decode_all_phases_ddr3_zq_on_phase2():
+    """A DDR3 ZQ calibration (ras=1, cas=1, we=0) on phase 2 of a 4-phase
+    word decodes; it decoded as NOP before, so a ZQCS inside a stream was
+    invisible to the tZQCS audit."""
+    cs_n = 0b1011            # only phase 2 selected
+    ras  = 0b1111
+    cas  = 0b1111
+    we   = 0b1011            # phase 2 we_n low
+    assert decode_all_phases(cs_n, ras, cas, we, 4) == [(2, DRAMCommand.ZQCS)]

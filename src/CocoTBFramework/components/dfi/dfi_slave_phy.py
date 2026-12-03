@@ -835,6 +835,10 @@ class DFISlavePHY(_DFIBusAccessMixin, BusMonitor):
             bw = max(1, len(self.bus.bank) // dfi_rate)
             bank = (_v(self.bus.bank)    >> (p * bw)) & ((1 << bw) - 1)
             addr = (_v(self.bus.address) >> (p * aw)) & ((1 << aw) - 1)
+        # The DFI phase the command sits on, for a model with a CK grid
+        # (DramStateModel.ck_grid); ignored by a whole-cycle model.
+        cmd_phase = (self._active_phase() if phase_override is None
+                     else phase_override)
         cycle = self.dram.cycle  # cycle as the dram model sees it
         cwl = self.dram.timings.CWL
         cl  = self.dram.timings.CL
@@ -848,13 +852,13 @@ class DFISlavePHY(_DFIBusAccessMixin, BusMonitor):
         beats = self.base.beats_per_burst
 
         if cmd == DRAMCommand.ACT:
-            self.dram.on_activate(bank_idx=bank, row=addr)
+            self.dram.on_activate(bank_idx=bank, row=addr, phase=cmd_phase)
         elif cmd in (DRAMCommand.RD, DRAMCommand.RDA):
             # RDA == RD with auto-precharge. The LPDDR2 CA decoder returns a
             # distinct RDA command (AP folded into the opcode); DDR2 returns RD
             # and carries AP in addr bit 10. Handle both: auto-precharge below
             # keys on addr bit 10, which the LPDDR2 path sets for RDA.
-            self.dram.on_read(bank_idx=bank)
+            self.dram.on_read(bank_idx=bank, phase=cmd_phase)
             base_col = addr & self._col_mask
             open_row = self.dram.banks[bank].row or 0
             # Queue N consecutive beats at (col, col+1, …, col+N-1).
@@ -910,13 +914,13 @@ class DFISlavePHY(_DFIBusAccessMixin, BusMonitor):
                                    decode_cycle=_decode_cycle)
                     )
             if addr & (1 << 10):
-                self._pending_auto_pre(bank)
+                self._pending_auto_pre(bank, cmd_phase)
         elif cmd in (DRAMCommand.WR, DRAMCommand.WRA):
             # WRA == WR with auto-precharge (see the RD/RDA note above). Without
             # this, LPDDR2 close-page writes (HAPPY_HYBRID row-miss -> WRA) hit no
             # branch, queued no pending write, and their wrdata_en became "stray
             # data beats" -> the write was silently dropped.
-            self.dram.on_write(bank_idx=bank)
+            self.dram.on_write(bank_idx=bank, phase=cmd_phase)
             base_col = addr & self._col_mask
             open_row = self.dram.banks[bank].row or 0
             words_per_cycle = self._infer_dfi_rate() * self.words_per_beat
@@ -939,10 +943,11 @@ class DFISlavePHY(_DFIBusAccessMixin, BusMonitor):
                                    flat_addr=flat)
                     )
             if addr & (1 << 10):
-                self._pending_auto_pre(bank)
+                self._pending_auto_pre(bank, cmd_phase)
         elif cmd == DRAMCommand.PRE:
             all_banks = bool(addr & (1 << 10))
-            self.dram.on_precharge(bank_idx=bank, all_banks=all_banks)
+            self.dram.on_precharge(bank_idx=bank, all_banks=all_banks,
+                                   phase=cmd_phase)
         elif cmd == DRAMCommand.REF:
             # CA-bus protocols carry all_banks in the decoded args
             # (LPDDR2 Table 60: CA3r distinguishes REFab/REFpb). An
@@ -965,7 +970,7 @@ class DFISlavePHY(_DFIBusAccessMixin, BusMonitor):
                     self.mode_regs[_a.get("mr_addr", 0)] = _a.get("mr_data", 0)
         # NOP: ignored (just kept in cmd_counts)
 
-    def _pending_auto_pre(self, bank: int) -> None:
+    def _pending_auto_pre(self, bank: int, phase: int = 0) -> None:
         """Auto-precharge: close the bank so a subsequent ACT to the same
         bank (different row) succeeds.
 
@@ -985,7 +990,7 @@ class DFISlavePHY(_DFIBusAccessMixin, BusMonitor):
         the whole D-2 pathological pattern matrix tripped on this
         (RTLDesignSherpa#33).
         """
-        self.dram.on_auto_precharge(bank_idx=bank)
+        self.dram.on_auto_precharge(bank_idx=bank, phase=phase)
         self.log.debug(
             f"{self.title}: auto-precharge applied for bank {bank}"
         )

@@ -22,12 +22,85 @@ in :mod:`dfi_slave_phy`, not here.
 from __future__ import annotations
 
 import logging
+import math
 from collections import deque
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Deque, Dict, FrozenSet, List, Optional, Tuple
 
 from .jedec_timings import JedecTimings
+
+# ----------------------------------------------------------------------
+# CK grid (optional sub-cycle resolution for the row-close timings)
+# ----------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CkGrid:
+    """The device clock under the model's cycle, for a DFI ratio above 1:1.
+
+    The model counts DFI (controller) cycles. At a 1:N ratio one cycle holds
+    N CK and a command sits on one of N phases, so a JEDEC minimum quoted in
+    CK cannot be checked exactly in whole cycles: a controller that places a
+    command on the later phase of a cycle meets nRP a cycle "early" by the
+    model's count. With a grid installed the model also keeps each bank's
+    ACT / RD / WR / PRE instant in CK (``cycle * ck_per_cycle + phase``) and
+    checks the precharge-to-ACT window (tRP) there, for an explicit PRE and
+    for the device's own auto-precharge alike; the auto-precharge instant is
+    placed at the CK the device starts it. Every other check stays in cycles.
+
+    Fields (all CK):
+        ck_per_cycle  CK per model cycle (the DFI ratio, N).
+        nRP           PRE (or the internal auto-precharge) to ACT, same bank.
+        nRAS          ACT to the internal auto-precharge, same bank (the
+                      device delays the precharge until tRAS is met).
+        rd_to_pre     RD with auto-precharge to its internal precharge.
+        wr_to_pre     WR with auto-precharge to its internal precharge.
+
+    :meth:`ddr2` derives the two column terms per JESD79-2.
+    """
+
+    ck_per_cycle: int
+    nRP: int
+    nRAS: int
+    rd_to_pre: int
+    wr_to_pre: int
+
+    def __post_init__(self) -> None:
+        if self.ck_per_cycle < 1:
+            raise ValueError(f"ck_per_cycle must be >= 1, got {self.ck_per_cycle}")
+        for name in ("nRP", "nRAS", "rd_to_pre", "wr_to_pre"):
+            if getattr(self, name) < 0:
+                raise ValueError(f"{name} must be >= 0, got {getattr(self, name)}")
+
+    @classmethod
+    def ddr2(cls, *, ck_per_cycle: int, tck_ns: float, tRP_ns: float,
+             tRAS_ns: float, tRTP_ns: float, tWR_ns: float, cl: int,
+             bl: int, al: int = 0, wr_ck: Optional[int] = None) -> "CkGrid":
+        """JESD79-2 auto-precharge placement at CK period ``tck_ns``.
+
+        RDA: the internal precharge starts AL + BL/2 + max(RTP, 2) - 2 CK
+        after the command. WRA: WL + BL/2 + WR CK after it (WL = AL + CL - 1).
+        WR is the device's MR0 write-recovery field when the caller knows it
+        (``wr_ck``; the device uses that, not the ns minimum), else tWR
+        rounded up. Every other CK count is its ns minimum rounded up.
+        """
+        if tck_ns <= 0:
+            raise ValueError(f"tck_ns must be positive, got {tck_ns}")
+        if bl not in (4, 8):
+            raise ValueError(f"DDR2 BL must be 4 or 8, got {bl}")
+
+        def n(ns: float) -> int:
+            return math.ceil(ns / tck_ns - 1e-9)
+
+        wl = al + cl - 1
+        return cls(
+            ck_per_cycle=int(ck_per_cycle),
+            nRP=n(tRP_ns),
+            nRAS=n(tRAS_ns),
+            rd_to_pre=al + bl // 2 + max(n(tRTP_ns), 2) - 2,
+            wr_to_pre=wl + bl // 2 + (n(tWR_ns) if wr_ck is None else int(wr_ck)),
+        )
 
 # ----------------------------------------------------------------------
 # Address mapping
@@ -297,6 +370,11 @@ class Bank:
     last_rd_data_cycle: int = -1
     last_ref_end_cycle: int = -1
     refpb_end_cycle: int = -1      # per-bank refresh (REFpb) recovery, -1 = none
+    # The same instants in CK, kept only when a CkGrid is installed.
+    last_act_ck: int = -1
+    last_pre_ck: int = -1
+    last_rd_ck: int = -1
+    last_wr_ck: int = -1
 
 
 # ----------------------------------------------------------------------
@@ -327,6 +405,7 @@ class DramStateModel:
         num_banks: int,
         policy: Optional[ViolationPolicy] = None,
         log: Optional[logging.Logger] = None,
+        ck_grid: Optional[CkGrid] = None,
     ):
         if num_banks <= 0:
             raise ValueError(f"num_banks must be positive, got {num_banks}")
@@ -335,6 +414,8 @@ class DramStateModel:
         self.policy = policy if policy is not None else ViolationPolicy()
         self.log = log
         self.cycle = 0
+        # Optional CK resolution for tRP (see CkGrid). None = whole cycles.
+        self.ck_grid = ck_grid
 
         # tFAW windowing: ring of the last 4 ACT cycles
         self._act_history: Deque[int] = deque(maxlen=4)
@@ -421,10 +502,18 @@ class DramStateModel:
                 self.cycle + 9 * self.timings.tREFI_cycles
             )
 
+    def _ck(self, phase: int) -> int:
+        """This cycle's CK instant for a command on ``phase`` (grid only)."""
+        g = self.ck_grid
+        if not 0 <= phase < g.ck_per_cycle:
+            raise ValueError(
+                f"phase {phase} outside the {g.ck_per_cycle}-phase grid")
+        return self.cycle * g.ck_per_cycle + phase
+
     # ----- Command handlers -----
 
-    def on_activate(self, bank_idx: int, row: int) -> None:
-        """Process an ACT command."""
+    def on_activate(self, bank_idx: int, row: int, phase: int = 0) -> None:
+        """Process an ACT command. ``phase`` is its DFI phase (CkGrid only)."""
         self._arm_refi_window()
         self._check_not_low_power("ACT")
         self._check_txs("ACT")
@@ -438,8 +527,22 @@ class DramStateModel:
                 self.log,
             )
             return
-        # tRP: must wait after last PRE before ACT on same bank
-        if b.last_pre_cycle >= 0:
+        # tRP: must wait after last PRE before ACT on same bank. With a CK
+        # grid the window is checked in CK (the phases both commands sit on).
+        if self.ck_grid is not None:
+            act_ck = self._ck(phase)
+            if b.last_pre_ck >= 0:
+                elapsed_ck = act_ck - b.last_pre_ck
+                if elapsed_ck < self.ck_grid.nRP:
+                    self.policy.report(
+                        "tRP",
+                        f"bank={bank_idx} ACT only {elapsed_ck} CK after PRE "
+                        f"(needs nRP={self.ck_grid.nRP}) @ cycle {self.cycle} "
+                        f"phase {phase}",
+                        self.log,
+                    )
+            b.last_act_ck = act_ck
+        elif b.last_pre_cycle >= 0:
             elapsed = self.cycle - b.last_pre_cycle
             if elapsed < self.timings.tRP_cycles:
                 self.policy.report(
@@ -485,8 +588,8 @@ class DramStateModel:
         self._last_act_any_bank = self.cycle
         self._act_history.append(self.cycle)
 
-    def on_read(self, bank_idx: int) -> None:
-        """Process a RD command."""
+    def on_read(self, bank_idx: int, phase: int = 0) -> None:
+        """Process a RD command. ``phase`` is its DFI phase (CkGrid only)."""
         self._arm_refi_window()
         self._check_not_low_power("RD")
         self._check_txs("RD")
@@ -518,11 +621,13 @@ class DramStateModel:
                     self.log,
                 )
         b.last_rd_cycle = self.cycle
+        if self.ck_grid is not None:
+            b.last_rd_ck = self._ck(phase)
         # Read data lands CL cycles later (BL beats total)
         b.last_rd_data_cycle = self.cycle + self.timings.CL + self.timings.BL - 1
 
-    def on_write(self, bank_idx: int) -> None:
-        """Process a WR command."""
+    def on_write(self, bank_idx: int, phase: int = 0) -> None:
+        """Process a WR command. ``phase`` is its DFI phase (CkGrid only)."""
         self._arm_refi_window()
         self._check_not_low_power("WR")
         self._check_txs("WR")
@@ -544,11 +649,14 @@ class DramStateModel:
                     self.log,
                 )
         b.last_wr_cycle = self.cycle
+        if self.ck_grid is not None:
+            b.last_wr_ck = self._ck(phase)
         # Write data lands CWL cycles later (BL beats total)
         b.last_wr_data_cycle = self.cycle + self.timings.CWL + self.timings.BL - 1
 
-    def on_precharge(self, bank_idx: int, all_banks: bool = False) -> None:
-        """Process a PRE command."""
+    def on_precharge(self, bank_idx: int, all_banks: bool = False,
+                     phase: int = 0) -> None:
+        """Process a PRE command. ``phase`` is its DFI phase (CkGrid only)."""
         self._arm_refi_window()
         self._check_not_low_power("PRE")
         self._check_not_refreshing("pre", None if all_banks else bank_idx)
@@ -588,8 +696,10 @@ class DramStateModel:
             b.state = BankState.IDLE
             b.row = None
             b.last_pre_cycle = self.cycle
+            if self.ck_grid is not None:
+                b.last_pre_ck = self._ck(phase)
 
-    def on_auto_precharge(self, bank_idx: int) -> None:
+    def on_auto_precharge(self, bank_idx: int, phase: int = 0) -> None:
         """Process the auto-precharge half of an RDA / WRA.
 
         The device precharges the bank itself at the earliest point JEDEC
@@ -603,6 +713,14 @@ class DramStateModel:
         at the column's own cycle, which reported one phantom tRTP / tWR per
         auto-precharge column and made the counter useless for any close-page
         or close-on-drain controller (pumice TASK-044, 2026-10-23).
+
+        With a :class:`CkGrid` the instant is placed in CK instead: the later
+        of the column's own close (``rd_to_pre`` / ``wr_to_pre`` after the
+        RDA / WRA, on the phase it was issued) and nRAS after the ACT, and
+        the next ACT's tRP is checked against it in CK. In whole cycles the
+        model put an RDA's precharge tRTP cycles after it and asked tRP
+        cycles more, which at 1:2 flags an ACT a controller places on the
+        later phase of the first legal cycle (pumice BUG-035).
         """
         self._arm_refi_window()
         b = self._bank(bank_idx)
@@ -620,6 +738,16 @@ class DramStateModel:
             internal_pre = max(internal_pre, b.last_rd_cycle + self.timings.tRTP_cycles)
         if b.last_wr_data_cycle >= 0:
             internal_pre = max(internal_pre, b.last_wr_data_cycle + self.timings.tWR_cycles)
+        if self.ck_grid is not None:
+            g = self.ck_grid
+            pre_ck = self._ck(phase)
+            if b.last_act_ck >= 0:
+                pre_ck = max(pre_ck, b.last_act_ck + g.nRAS)
+            if b.last_rd_ck >= 0:
+                pre_ck = max(pre_ck, b.last_rd_ck + g.rd_to_pre)
+            if b.last_wr_ck >= 0:
+                pre_ck = max(pre_ck, b.last_wr_ck + g.wr_to_pre)
+            b.last_pre_ck = pre_ck
         b.state = BankState.IDLE
         b.row = None
         b.last_pre_cycle = internal_pre

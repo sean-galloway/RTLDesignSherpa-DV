@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **DFI DRAM model checks tRP in CK at a DFI ratio above 1:1** (an
+  RTLDesignSherpa pumice BUG-035 report). `DramStateModel` counts DFI
+  cycles, so at 1:2 it placed an RDA's internal precharge tRTP whole cycles
+  after the command and asked tRP whole cycles more. It reported a legal ACT
+  that a controller put on the later phase of the first legal cycle (an RDA
+  at CK 20 with nRP 3, ACT at CK 25). The new optional `ck_grid=CkGrid(...)`
+  (`CkGrid.ddr2()` derives the RDA / WRA close per JESD79-2, taking MR0's WR
+  when known) records each bank's ACT / RD / WR / PRE in CK and checks the
+  precharge-to-ACT window there, for explicit PREs and auto-precharges alike.
+  The command handlers take an optional `phase=`, and `DFISlavePHY` passes
+  the phase each command sits on. No grid = the whole-cycle model unchanged.
+
 ### Changed
 
 - **CXS and CHI bind through `SignalResolver`** (#97; owner ruling 2026-10-30:

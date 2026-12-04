@@ -391,9 +391,19 @@ class GAXIMaster(GAXIComponentBase, BusDriver):
         if self.pipeline_debug:
             self.log.debug(f"Master({self.title}) Phase2: signals driven, waiting for handshake")
 
-        # Wait for handshake - exact original pattern
+        # Wait for handshake. A master may not withdraw VALID before the
+        # handshake (AXI / valid-ready): once asserted it stays, with its
+        # payload, until READY. timeout_cycles is a REPORT, not an abort --
+        # past it the master logs the error once, records it in its stats
+        # and keeps waiting. Dropping VALID there (the old behaviour) turned
+        # a slow DUT into a fake deadlock: an onyx IO WriteUnique that waited
+        # longer than 1000 cycles for its AW lost the AW mid-handshake, and
+        # onyx, which had granted the write a slot, waited forever for it
+        # (basalt TASK-001 step 7 rig, seed 51179). Liveness is the test's
+        # monitors' and time limit's call ("timeouts belong to the monitor").
         timeout_counter = 0
-        while timeout_counter < self.timeout_cycles:
+        reported = False
+        while True:
             # Wait for rising edge first
             await RisingEdge(self.clock)
             timeout_counter += 1
@@ -405,6 +415,9 @@ class GAXIMaster(GAXIComponentBase, BusDriver):
                         phase_duration = get_sim_time('ns') - phase_start
                         self.log.debug(f"Master({self.title}) Phase2: handshake detected at cycle {timeout_counter}, "
                                      f"duration {phase_duration}ns")
+                    if reported:
+                        self.log.error(f"Master({self.title}) Phase2: READY after {timeout_counter} cycles "
+                                       f"(past timeout_cycles {self.timeout_cycles}); VALID was held")
                     return True
             else:
                 # No ready signal - single cycle transfer
@@ -412,25 +425,12 @@ class GAXIMaster(GAXIComponentBase, BusDriver):
                     self.log.debug(f"Master({self.title}) Phase2: no ready signal, single cycle transfer")
                 return True
 
-        # Timeout occurred - this is a test failure
-        self.log.error(f"Master({self.title}) Phase2: TIMEOUT waiting for ready after {self.timeout_cycles} cycles")
-        self.phase_statistics['timeout_count'] += 1
-
-        # Stop driving if timeout (prevent hang)
-        self._assign_valid_value(0)
-        self._clear_data_bus()
-
-        # Update stats
-        self.stats.record_timeout()
-
-        # Raise for a clean test exit with VCD. (cocotb.result.TestFailure
-        # no longer exists in cocotb 2.x: this line raised AttributeError
-        # instead, and the pipeline logged "module 'cocotb' has no attribute
-        # 'result'" in place of the timeout it was reporting.)
-        raise TimeoutError(
-            f"Master({self.title}) TIMEOUT: No ready signal after {self.timeout_cycles} cycles. "
-            "Check RTL for backpressure issues or increase timeout_cycles if legitimate delay."
-        )
+            if not reported and timeout_counter >= self.timeout_cycles:
+                reported = True
+                self.log.error(f"Master({self.title}) Phase2: no READY after {self.timeout_cycles} cycles; "
+                               "holding VALID (a master may not withdraw it)")
+                self.phase_statistics['timeout_count'] += 1
+                self.stats.record_timeout()
 
     async def _xmit_phase3(self, transaction):
         """

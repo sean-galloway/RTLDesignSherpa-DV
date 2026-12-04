@@ -9,7 +9,11 @@ to drain -- the drain left a dead cycle between back-to-back bursts.
 The GAXI master's READY wait used to raise `cocotb.result.TestFailure`,
 which cocotb 2.x removed: the timeout surfaced as an AttributeError and the
 transmit pipeline logged "module 'cocotb' has no attribute 'result'" in
-place of the timeout it was reporting.
+place of the timeout it was reporting. It then raised TimeoutError, after
+dropping VALID mid-handshake -- which the transmit pipeline caught, moving on
+to the next beat and leaving the DUT holding a half-taken transfer (an onyx
+IO WriteUnique granted a slot whose AW the BFM had withdrawn waited forever).
+Now the timeout is a report: VALID and its payload are held until READY.
 """
 
 import asyncio
@@ -77,19 +81,40 @@ def test_pipelined_selects_the_driver_queue(pipelined, expect, cls):
     assert m.ar_channel.calls == [expect]
 
 
-def test_ready_timeout_raises_timeout_error():
+def test_ready_timeout_holds_valid_and_reports_once():
+    """READY low past timeout_cycles: VALID is never withdrawn, the timeout
+    is logged and counted once, and the handshake completes when READY
+    finally rises."""
+    edges = {'n': 0}
+
+    class CountingEdge(FakeEdge):
+        def __await__(self):
+            edges['n'] += 1
+            yield from super().__await__()
+
+    class Ready:
+        @property
+        def value(self):
+            return 1 if edges['n'] >= 10 else 0     # READY on the 10th edge
+
+    valids, errors, timeouts = [], [], []
     g = object.__new__(GAXIMaster)
     g.pipeline_debug = False
     g.phase_statistics = collections.defaultdict(int)
     g.timeout_cycles = 4
     g.title = 'AW_Master'
     g.clock = object()
-    g.ready_sig = SimpleNamespace(value=0)
-    g.log = SimpleNamespace(error=lambda *a, **k: None, debug=lambda *a, **k: None)
-    g.stats = SimpleNamespace(record_timeout=lambda: None)
+    g.ready_sig = Ready()
+    g.log = SimpleNamespace(error=lambda msg, *a, **k: errors.append(msg),
+                            debug=lambda *a, **k: None)
+    g.stats = SimpleNamespace(record_timeout=lambda: timeouts.append(1))
     g._drive_signals = lambda txn: True
-    g._assign_valid_value = lambda v: None
-    g._clear_data_bus = lambda: None
-    with patch.object(gaxi_master_mod, 'RisingEdge', FakeEdge):
-        with pytest.raises(TimeoutError, match='No ready signal after 4 cycles'):
-            asyncio.run(g._xmit_phase2(SimpleNamespace()))
+    g._assign_valid_value = lambda v: valids.append(v)
+    g._clear_data_bus = lambda: valids.append('cleared')
+    with patch.object(gaxi_master_mod, 'RisingEdge', CountingEdge):
+        assert asyncio.run(g._xmit_phase2(SimpleNamespace())) is True
+    assert valids == [1], f"VALID must be asserted once and never withdrawn: {valids}"
+    assert edges['n'] == 10
+    assert len(timeouts) == 1 and g.phase_statistics['timeout_count'] == 1
+    assert any('no READY after 4 cycles' in e for e in errors)
+    assert any('READY after 10 cycles' in e for e in errors)

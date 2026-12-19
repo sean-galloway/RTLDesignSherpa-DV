@@ -667,22 +667,26 @@ class AXI4ACESnoopSlave:
             return CRRESP(0), None
 
         if state == CacheState.MODIFIED:
-            if snoop_type == SnoopType.READ_SHARED:
+            # WasUnique on every answering row (the line was held unique);
+            # IsShared only where a copy stays (IHI0022 C5): CleanInvalid
+            # leaves the line Invalid, so it does not assert IsShared.
+            if snoop_type in (SnoopType.READ_SHARED, SnoopType.CLEAN_SHARED):
                 return CRRESP.from_bits(
-                    data_transfer=True, pass_dirty=True, is_shared=True
+                    data_transfer=True, pass_dirty=True, is_shared=True,
+                    was_unique=True,
                 ), 0
-            if snoop_type == SnoopType.READ_UNIQUE:
-                return CRRESP.from_bits(data_transfer=True, pass_dirty=True), 0
-            if snoop_type in (SnoopType.CLEAN_SHARED, SnoopType.CLEAN_INVALID):
+            if snoop_type in (SnoopType.READ_UNIQUE, SnoopType.CLEAN_INVALID):
                 return CRRESP.from_bits(
-                    data_transfer=True, pass_dirty=True, is_shared=True
+                    data_transfer=True, pass_dirty=True, was_unique=True
                 ), 0
             if snoop_type == SnoopType.MAKE_INVALID:
                 # Invalidate without data (IHI0022: MakeInvalid forbids
                 # DataTransfer; enforced by CRRESP.validate_for_snoop).
                 return CRRESP(0), None
             if snoop_type == SnoopType.READ_ONCE:
-                return CRRESP.from_bits(data_transfer=True, pass_dirty=True), 0
+                return CRRESP.from_bits(
+                    data_transfer=True, pass_dirty=True, was_unique=True
+                ), 0
 
         if state == CacheState.OWNED:
             if snoop_type in (SnoopType.READ_SHARED, SnoopType.READ_ONCE):

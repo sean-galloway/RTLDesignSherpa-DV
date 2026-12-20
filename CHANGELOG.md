@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-20
+
 ### Added
 
 - **DDR3 ZQ calibration and MRS in the DFI slave PHY** (for the
@@ -13,44 +15,6 @@
   violation. DDR2 / DDR3 MRS now record `mode_regs[BA] = address` and append
   `(cycle, BA, address)` to `mrs_log`, so a test can check the JEDEC init
   order; before, only CA-bus MRW was recorded.
-
-### Fixed
-
-- **DFI DRAM model checks tRP in CK at a DFI ratio above 1:1** (an
-  RTLDesignSherpa pumice BUG-035 report). `DramStateModel` counts DFI
-  cycles, so at 1:2 it placed an RDA's internal precharge tRTP whole cycles
-  after the command and asked tRP whole cycles more. It reported a legal ACT
-  that a controller put on the later phase of the first legal cycle (an RDA
-  at CK 20 with nRP 3, ACT at CK 25). The new optional `ck_grid=CkGrid(...)`
-  (`CkGrid.ddr2()` derives the RDA / WRA close per JESD79-2, taking MR0's WR
-  when known) records each bank's ACT / RD / WR / PRE in CK and checks the
-  precharge-to-ACT window there, for explicit PREs and auto-precharges alike.
-  The command handlers take an optional `phase=`, and `DFISlavePHY` passes
-  the phase each command sits on. No grid = the whole-cycle model unchanged.
-
-### Changed
-
-- **CXS and CHI bind through `SignalResolver`** (#97; owner ruling 2026-10-30:
-  a family that is not a GAXI composition still uses the shared resolver,
-  never a private `prefix + name` binder). The resolver gained a generic
-  "flat" config kind (`'flat': True`: plain logical names, no valid/ready
-  pair, no mandatory data signal) and the protocol types `cxs` and
-  `chi_{rn_f,rn_d,rn_i,hn_f,hn_i,sn_f}_port`, with pattern tables that try
-  the spellings a port may use (`crdgnt` / `crd_gnt` / `CXSCRDGNT`,
-  `txreqflitv` / `txreq_flitv` / `tx_req_flit_v` / `TXREQFLITV`, a `cxs`
-  infix, `prefix` and `bus_name` with or without a trailing underscore).
-  Every CXS and CHI constructor and factory takes `bus_name`; `signal_map`
-  keeps its keys (logical names) and is now a partial override with typo
-  rejection. Existing `prefix='m_cxs_'` style calls bind unchanged. CHI
-  lost its `dut_perspective` argument: a DUT names its pins from its own
-  side, so a BFM always drives `rx*` and samples `tx*`, and a TB binds a
-  CHI port with a prefix and nothing else (the `chi_wires` loopback now
-  names each side the way the node across from it would). Both families
-  gained `reset_bus()`, the `GAXIMaster` idiom, beside the optional
-  `reset=` pin.
-
-### Added
-
 - **CHI monitor knobs for an RTL DUT** (#98): `deactivate_credit_grace`
   on `CHIMonitor` / `create_chi_monitor` (Table B14.2 lets a receiver
   grant "when first entering" DEACTIVATE; a DUT that synchronizes
@@ -82,14 +46,77 @@
   of the positions `FieldConfig` reports; that path is unchanged (its
   users carry one field) but a spec-fixed layout must use `pack()`.
 
+### Changed
+
+- **CXS and CHI bind through `SignalResolver`** (#97; owner ruling 2026-10-30:
+  a family that is not a GAXI composition still uses the shared resolver,
+  never a private `prefix + name` binder). The resolver gained a generic
+  "flat" config kind (`'flat': True`: plain logical names, no valid/ready
+  pair, no mandatory data signal) and the protocol types `cxs` and
+  `chi_{rn_f,rn_d,rn_i,hn_f,hn_i,sn_f}_port`, with pattern tables that try
+  the spellings a port may use (`crdgnt` / `crd_gnt` / `CXSCRDGNT`,
+  `txreqflitv` / `txreq_flitv` / `tx_req_flit_v` / `TXREQFLITV`, a `cxs`
+  infix, `prefix` and `bus_name` with or without a trailing underscore).
+  Every CXS and CHI constructor and factory takes `bus_name`; `signal_map`
+  keeps its keys (logical names) and is now a partial override with typo
+  rejection. Existing `prefix='m_cxs_'` style calls bind unchanged. CHI
+  lost its `dut_perspective` argument: a DUT names its pins from its own
+  side, so a BFM always drives `rx*` and samples `tx*`, and a TB binds a
+  CHI port with a prefix and nothing else (the `chi_wires` loopback now
+  names each side the way the node across from it would). Both families
+  gained `reset_bus()`, the `GAXIMaster` idiom, beside the optional
+  `reset=` pin.
+
 ### Fixed
 
+- **DFI DRAM model checks tRP in CK at a DFI ratio above 1:1** (an
+  RTLDesignSherpa pumice BUG-035 report). `DramStateModel` counts DFI
+  cycles, so at 1:2 it placed an RDA's internal precharge tRTP whole cycles
+  after the command and asked tRP whole cycles more. It reported a legal ACT
+  that a controller put on the later phase of the first legal cycle (an RDA
+  at CK 20 with nRP 3, ACT at CK 25). The new optional `ck_grid=CkGrid(...)`
+  (`CkGrid.ddr2()` derives the RDA / WRA close per JESD79-2, taking MR0's WR
+  when known) records each bank's ACT / RD / WR / PRE in CK and checks the
+  precharge-to-ACT window there, for explicit PREs and auto-precharges alike.
+  The command handlers take an optional `phase=`, and `DFISlavePHY` passes
+  the phase each command sits on. No grid = the whole-cycle model unchanged.
 - **`DFISlavePHY` decodes every command in a two-command DFI word** (#99).
   Outside the BL-anchored read model it read only the lowest selected phase,
   so a row command beside a column in the same word (a dual-issue
   controller) was dropped and the slave's bank state diverged. A word with
   two or more selected phases now goes through `decode_all_phases`, as the
   anchored model already did; single-command words are unchanged.
+- **ACE default snoop handler answered a Modified line with the wrong
+  CRRESP** (#100). `ACEInterface`'s default handler set IsShared on
+  CleanInvalid, which leaves the line Invalid (IHI0022 C5: IsShared means
+  the snooped master keeps a copy), and never set WasUnique, though a
+  Modified line was held unique. Modified now answers ReadShared /
+  CleanShared with DT+PD+IS+WU, and ReadOnce / ReadUnique / CleanInvalid
+  with DT+PD+WU. Exclusive, Shared and Modified + MakeInvalid are unchanged.
+- **`GAXIMaster` holds VALID past `timeout_cycles`** (related to #93). On a
+  READY timeout the master cleared VALID and the data bus mid-handshake, and
+  the transmit pipeline then moved on to the next beat, leaving the DUT with a
+  half-taken transfer (an AXI rule break: VALID may not drop before the
+  handshake). `timeout_cycles` is now a report: the master logs once, counts
+  the timeout in its stats, keeps VALID and the payload until READY comes,
+  and logs again when it does. Liveness belongs to the test's monitors and
+  time limit.
+
+- **DFI slave no longer reports a phantom tRTP / tWR on every RDA / WRA.**
+  The auto-precharge closed the bank through `on_precharge()` at the
+  column's own cycle, which ran the column-to-PRE checks against it.
+  `DramStateModel.on_auto_precharge` now records the device's internal
+  precharge at the earliest JEDEC-legal instant (tRTP after a read, tWR
+  after the last write beat, not before tRAS_min), so the next ACT's tRP is
+  checked as after a legal explicit PRE. An auto-precharge on an idle bank
+  reports `ap_on_idle_bank`.
+- **GAXI slave `stall` policy no longer rescinds a reported handshake.**
+  `_recv_phase3` reports a handshake at the falling edge, but the DUT
+  clocks it at the next rising edge; switching to `stall` in that gap
+  dropped READY out of band, so the BFM recorded a beat the DUT never
+  accepted and ran one beat ahead for the rest of the test. While a
+  reported handshake is unclocked, the stall now takes effect right after
+  the edge.
 
 ## [1.2.9] - 2026-10-21
 

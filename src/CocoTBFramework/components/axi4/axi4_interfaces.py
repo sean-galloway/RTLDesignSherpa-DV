@@ -37,9 +37,9 @@ from CocoTBFramework.components.axi4.axi4_packet import AXI4Packet
 # Import GAXI components and field configs
 from CocoTBFramework.components.gaxi.gaxi_master import GAXIMaster
 from CocoTBFramework.components.gaxi.gaxi_slave import GAXISlave
+from CocoTBFramework.components.shared.axi_burst import beat_addr, beat_lanes
 from CocoTBFramework.components.shared.id_order import new_waiters, release, take_ticket, wait_turn
 from CocoTBFramework.components.shared.memory_model import oor_read_data
-from CocoTBFramework.components.shared.axi_burst import beat_addr, beat_lanes
 
 
 class AXI4MasterRead:
@@ -1676,7 +1676,6 @@ class AXI4SlaveWrite:
                 # Extract address info using generic field names
                 base_addr = getattr(aw_packet, 'addr', 0)
                 size_encoding = getattr(aw_packet, 'size', 2)
-                bytes_per_beat = 1 << size_encoding
 
                 # Write data to memory if available
                 resp = 0

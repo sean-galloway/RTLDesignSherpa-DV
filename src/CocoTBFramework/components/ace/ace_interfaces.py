@@ -44,8 +44,8 @@ from CocoTBFramework.components.axi4.axi4_interfaces import (
 )
 from CocoTBFramework.components.gaxi.gaxi_master import GAXIMaster
 from CocoTBFramework.components.gaxi.gaxi_slave import GAXISlave
-from CocoTBFramework.components.shared.id_order import new_waiters, release, take_ticket, wait_turn
 from CocoTBFramework.components.shared.axi_burst import beat_lanes
+from CocoTBFramework.components.shared.id_order import new_waiters, release, take_ticket, wait_turn
 
 from .ace_field_configs import (
     BAR_NORMAL_RESPECT,

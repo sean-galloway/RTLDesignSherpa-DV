@@ -39,9 +39,9 @@ from cocotb.triggers import Event, Lock, RisingEdge
 from CocoTBFramework.components.axi3.axi3_field_configs import AXI3FieldConfigHelper
 from CocoTBFramework.components.gaxi.gaxi_master import GAXIMaster
 from CocoTBFramework.components.gaxi.gaxi_slave import GAXISlave
+from CocoTBFramework.components.shared.axi_burst import beat_addr, beat_lanes
 from CocoTBFramework.components.shared.id_order import new_waiters, release, take_ticket, wait_turn
 from CocoTBFramework.components.shared.memory_model import oor_read_data
-from CocoTBFramework.components.shared.axi_burst import beat_addr, beat_lanes
 
 
 class AXI3MasterRead:
@@ -971,7 +971,6 @@ class AXI3SlaveWrite:
         try:
             base_addr = getattr(aw_packet, 'addr', 0)
             size_encoding = getattr(aw_packet, 'size', 2)
-            bytes_per_beat = 1 << size_encoding
 
             resp = 0
             if self.memory_model:

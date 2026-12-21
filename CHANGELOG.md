@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **ACE `SnoopType` matches IHI0022H.c Table D3-19** (#90).
+  `MAKE_INVALID` was `0xC`, a reserved AC encoding; it is `0xD`
+  (`0b1101`). A responder decoding the spec value never saw the BFM's
+  MakeInvalid, and a DUT driving `0xD` came back as an unknown snoop.
+  The enum gains the four AC snoops it lacked: `READ_CLEAN` (`0x2`),
+  `READ_NOT_SHARED_DIRTY` (`0x3`), `DVM_COMPLETE` (`0xE`) and
+  `DVM_MESSAGE` (`0xF`). The default snoop handler answers ReadClean and
+  ReadNotSharedDirty as ReadShared, and both DVM snoops with CRRESP 0 and
+  no data, leaving the line untouched; `validate_for_snoop` accepts only
+  `0b00000` for DVM Complete and `0b00000` / `0b00010` for DVM Message
+  (D13.2.5). Any code that hard-coded `0xC` for MakeInvalid must move to
+  `0xD`.
+- `components_ace_overview.md`: the responder matrix still showed the
+  pre-1.3.0 Modified rows; it now matches the handler.
+
 ## [1.3.0] - 2026-12-20
 
 ### Added

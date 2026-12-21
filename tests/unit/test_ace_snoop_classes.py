@@ -120,6 +120,28 @@ def test_make_invalid_on_modified_invalidates_without_data(snoop_slave):
     assert valid
 
 
+@pytest.mark.parametrize("state", list(CacheState))
+@pytest.mark.parametrize("snoop", [SnoopType.READ_CLEAN,
+                                   SnoopType.READ_NOT_SHARED_DIRTY])
+def test_read_clean_and_rnsd_answer_as_read_shared(snoop_slave, state, snoop):
+    snoop_slave.set_line_behavior(0x1000, state)
+    ref = snoop_slave._handle_snoop(0x1000, SnoopType.READ_SHARED)
+    pkt = snoop_slave._handle_snoop(0x1000, snoop)
+    assert int(pkt.crresp) == int(ref.crresp)
+    assert pkt.beats == ref.beats
+
+
+@pytest.mark.parametrize("state", list(CacheState))
+@pytest.mark.parametrize("snoop", [SnoopType.DVM_COMPLETE,
+                                   SnoopType.DVM_MESSAGE])
+def test_dvm_answers_zero_without_data_in_every_state(snoop_slave, state, snoop):
+    snoop_slave.set_line_behavior(0x1000, state)
+    pkt = snoop_slave._handle_snoop(0x1000, snoop)
+    assert int(pkt.crresp) == 0
+    assert pkt.beats == 0
+    assert pkt.crresp.validate_for_snoop(snoop)[0]
+
+
 def test_make_invalid_on_shared_raises_or_logs(snoop_slave):
     snoop_slave.set_line_behavior(0x1000, CacheState.SHARED)
     pkt = snoop_slave._handle_snoop(0x1000, SnoopType.MAKE_INVALID)

@@ -142,14 +142,22 @@ class ACETransactionType(metaclass=_ACETransactionTypeMeta):
 
 
 class SnoopType(IntEnum):
-    """Snoop transaction types carried on ACSNOOP[3:0]."""
+    """Snoop transaction types carried on ACSNOOP[3:0] (IHI 0022H.c Table D3-19).
+
+    Every other encoding is reserved. MakeInvalid was 0xC (reserved) before
+    1.3.1 (#90).
+    """
 
     READ_ONCE = 0x0
     READ_SHARED = 0x1
+    READ_CLEAN = 0x2
+    READ_NOT_SHARED_DIRTY = 0x3
     READ_UNIQUE = 0x7
     CLEAN_SHARED = 0x8
     CLEAN_INVALID = 0x9
-    MAKE_INVALID = 0xC
+    MAKE_INVALID = 0xD
+    DVM_COMPLETE = 0xE
+    DVM_MESSAGE = 0xF
 
 
 class CRRESPBit(IntEnum):
@@ -236,6 +244,15 @@ class CRRESP:
         # MakeInvalid must not transfer data.
         if snoop_type == SnoopType.MAKE_INVALID and self.data_transfer:
             return False, "MakeInvalid forbids DataTransfer"
+
+        # DVM responses (IHI 0022H.c D13.2.5): no data, CRRESP 0b00000
+        # (performed) or 0b00010 (unsupported); 0b00010 is not permitted for
+        # DVM Complete (nor DVM Sync, which travels as a DVM Message and is
+        # not distinguishable here).
+        if snoop_type == SnoopType.DVM_COMPLETE and self.value != 0:
+            return False, "DVM Complete must be answered with CRRESP 0b00000"
+        if snoop_type == SnoopType.DVM_MESSAGE and self.value not in (0, 0b00010):
+            return False, "DVM Message must be answered with CRRESP 0b00000 or 0b00010"
 
         # PassDirty without DataTransfer is not legal for this family: dirty
         # responsibility only moves together with the data.

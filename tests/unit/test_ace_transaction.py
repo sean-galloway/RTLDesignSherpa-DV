@@ -5,13 +5,12 @@
 import pytest
 
 from CocoTBFramework.components.ace.ace_transaction import (
-    ACETransactionType,
     CRRESP,
-    CRRESPBit,
+    ACETransactionType,
     CacheState,
+    CRRESPBit,
     SnoopType,
 )
-
 
 # ---------------------------------------------------------------------------
 # Transaction / snoop enum membership
@@ -61,11 +60,27 @@ def test_compat_names_resolve_to_correct_channel():
         ACETransactionType(3)
 
 
-def test_snoop_type_membership():
-    names = {t.name for t in SnoopType}
-    expected = {"READ_ONCE", "READ_SHARED", "READ_UNIQUE",
-                "CLEAN_SHARED", "CLEAN_INVALID", "MAKE_INVALID"}
-    assert names == expected
+def test_snoop_type_encodings_match_ihi0022_table_d3_19():
+    # Pinned to the spec table, value by value (#90: MakeInvalid was the
+    # reserved 0xC, and four snoops were missing).
+    expected = {
+        "READ_ONCE": 0b0000, "READ_SHARED": 0b0001, "READ_CLEAN": 0b0010,
+        "READ_NOT_SHARED_DIRTY": 0b0011, "READ_UNIQUE": 0b0111,
+        "CLEAN_SHARED": 0b1000, "CLEAN_INVALID": 0b1001,
+        "MAKE_INVALID": 0b1101, "DVM_COMPLETE": 0b1110, "DVM_MESSAGE": 0b1111,
+    }
+    assert {t.name: int(t) for t in SnoopType} == expected
+    assert 0b1100 not in SnoopType._value2member_map_
+
+
+def test_dvm_crresp_validity():
+    assert CRRESP(0).validate_for_snoop(SnoopType.DVM_COMPLETE)[0]
+    assert not CRRESP(0b00010).validate_for_snoop(SnoopType.DVM_COMPLETE)[0]
+    assert CRRESP(0).validate_for_snoop(SnoopType.DVM_MESSAGE)[0]
+    assert CRRESP(0b00010).validate_for_snoop(SnoopType.DVM_MESSAGE)[0]
+    for bad in (0b00001, 0b01000, 0b10000, 0b00101):
+        assert not CRRESP(bad).validate_for_snoop(SnoopType.DVM_MESSAGE)[0]
+        assert not CRRESP(bad).validate_for_snoop(SnoopType.DVM_COMPLETE)[0]
 
 
 # ---------------------------------------------------------------------------

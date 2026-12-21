@@ -251,10 +251,16 @@ Used on the AC channel (`ACSNOOP[3:0]`).
 |--------|-------|
 | `READ_ONCE` | `0x0` |
 | `READ_SHARED` | `0x1` |
+| `READ_CLEAN` | `0x2` |
+| `READ_NOT_SHARED_DIRTY` | `0x3` |
 | `READ_UNIQUE` | `0x7` |
 | `CLEAN_SHARED` | `0x8` |
 | `CLEAN_INVALID` | `0x9` |
-| `MAKE_INVALID` | `0xC` |
+| `MAKE_INVALID` | `0xD` |
+| `DVM_COMPLETE` | `0xE` |
+| `DVM_MESSAGE` | `0xF` |
+
+Arm IHI 0022H.c Table D3-19; every other encoding is reserved. Before 1.3.1, `MAKE_INVALID` was `0xC` (a reserved code) and the other four members were missing (#90).
 
 ### CacheState
 
@@ -282,6 +288,7 @@ Programs the default responder in `AXI4ACESnoopSlave`.
 
 `CRRESP.validate_for_snoop` enforces two rules:
 - `MAKE_INVALID` forbids `DataTransfer`
+- `DVM_COMPLETE` must be answered `0b00000`; `DVM_MESSAGE` with `0b00000` (performed) or `0b00010` (unsupported). No data is associated with DVM (D13.2.5)
 - `PassDirty` requires `DataTransfer`
 
 ## Default MESI Responder Matrix
@@ -298,17 +305,19 @@ Programs the default responder in `AXI4ACESnoopSlave`.
 | EXCLUSIVE | READ_UNIQUE | `DataTransfer + WasUnique` | `0` |
 | EXCLUSIVE | CLEAN_SHARED | `IsShared + WasUnique` | none |
 | EXCLUSIVE | CLEAN_INVALID / MAKE_INVALID | none | none |
-| MODIFIED | READ_SHARED | `DataTransfer + PassDirty + IsShared` | `0` |
-| MODIFIED | READ_UNIQUE | `DataTransfer + PassDirty` | `0` |
-| MODIFIED | CLEAN_SHARED / CLEAN_INVALID | `DataTransfer + PassDirty + IsShared` | `0` |
+| MODIFIED | READ_SHARED / CLEAN_SHARED | `DataTransfer + PassDirty + IsShared + WasUnique` | `0` |
+| MODIFIED | READ_UNIQUE / CLEAN_INVALID / READ_ONCE | `DataTransfer + PassDirty + WasUnique` | `0` |
 | MODIFIED | MAKE_INVALID | none | none |
-| MODIFIED | READ_ONCE | `DataTransfer + PassDirty` | `0` |
 | OWNED | READ_SHARED / READ_ONCE | `DataTransfer + PassDirty + IsShared` | `0` |
 | OWNED | READ_UNIQUE | `DataTransfer + PassDirty + IsShared` | `0` |
 | OWNED | CLEAN_SHARED / CLEAN_INVALID | `DataTransfer + PassDirty + IsShared` | `0` |
 | OWNED | MAKE_INVALID | none | none |
 
 > Note: `MAKE_INVALID` on `MODIFIED` or `OWNED` returns `CRRESP(0)` with no data — an invalidate without supplying data, per IHI 0022.
+>
+> `READ_CLEAN` and `READ_NOT_SHARED_DIRTY` are answered exactly as `READ_SHARED` in every state. `DVM_COMPLETE` and `DVM_MESSAGE` are answered `CRRESP(0)` with no data in every state, and leave the line alone (D13.2.5).
+>
+> The MODIFIED rows set `WasUnique` on every answering snoop, and `CLEAN_INVALID` does not set `IsShared`, because the line ends Invalid (IHI 0022 C5; #100, 1.3.0).
 
 ## Ordering Rules
 

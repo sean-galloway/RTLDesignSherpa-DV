@@ -643,7 +643,16 @@ class AXI4ACESnoopSlave:
 
         Returns ``(crresp, data_or_None)`` where ``data_or_None`` may be a
         single integer or a list of integers.
+
+        ReadClean and ReadNotSharedDirty are answered as ReadShared (a legal
+        choice for both). DVM Complete / DVM Message are answered CRRESP 0
+        with no data and no effect on the line (D13.2.5); a model that
+        tracks state must not change it on a DVM snoop.
         """
+        if snoop_type in (SnoopType.DVM_COMPLETE, SnoopType.DVM_MESSAGE):
+            return CRRESP(0), None
+        if snoop_type in (SnoopType.READ_CLEAN, SnoopType.READ_NOT_SHARED_DIRTY):
+            snoop_type = SnoopType.READ_SHARED
         if state == CacheState.INVALID:
             return CRRESP(0), None
 

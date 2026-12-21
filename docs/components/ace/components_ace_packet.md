@@ -232,10 +232,16 @@ Snoop transaction types carried on `ACSNOOP[3:0]`.
 |--------|-------|
 | `READ_ONCE` | `0x0` |
 | `READ_SHARED` | `0x1` |
+| `READ_CLEAN` | `0x2` |
+| `READ_NOT_SHARED_DIRTY` | `0x3` |
 | `READ_UNIQUE` | `0x7` |
 | `CLEAN_SHARED` | `0x8` |
 | `CLEAN_INVALID` | `0x9` |
-| `MAKE_INVALID` | `0xC` |
+| `MAKE_INVALID` | `0xD` |
+| `DVM_COMPLETE` | `0xE` |
+| `DVM_MESSAGE` | `0xF` |
+
+Arm IHI 0022H.c Table D3-19; every other encoding is reserved. Before 1.3.1, `MAKE_INVALID` was `0xC` (a reserved code) and the other four members were missing (#90).
 
 ### CacheState
 
@@ -306,6 +312,7 @@ Check CRRESP validity for a given snoop type.
 
 **Rules enforced:**
 - `MAKE_INVALID` forbids `DataTransfer`.
+- `DVM_COMPLETE` must be answered `0b00000`; `DVM_MESSAGE` with `0b00000` (performed) or `0b00010` (unsupported). No data is associated with DVM (D13.2.5).
 - `PassDirty` requires `DataTransfer`.
 
 **Returns:** `(is_valid, error_message_or_None)`.

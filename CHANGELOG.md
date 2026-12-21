@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-21
+
 ### Fixed
 
 - **ACE `SnoopType` matches IHI0022H.c Table D3-19** (#90).

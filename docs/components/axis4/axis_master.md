@@ -52,7 +52,7 @@ All bus driving is performed by `GAXIMaster`'s structured transmit pipeline. `se
 
 `AXISMaster` keeps no send queue, busy flag, or drive loop of its own. `is_busy()` and `get_queue_depth()` report the state of the inherited GAXI transmit queue (`self.transmit_queue` / `self.transfer_busy`).
 
-**Timeout behavior** — worth knowing before you write your first test: a TREADY handshake timeout does not come back as `False`. The GAXI pipeline detects it and raises cocotb's `TestFailure` after `timeout_cycles`. The `send_*` methods return `True` on success precisely because there is no `False` path — failure is an exception, so write your test accordingly.
+**Timeout behavior** — worth knowing before you write your first test: a TREADY stall does not come back as `False`. Past `timeout_cycles` the GAXI pipeline logs and counts it and keeps TVALID up; past `stall_fail_cycles` (default 100000) it raises `AssertionError` and the test fails. The `send_*` methods return `True` on success because there is no `False` path.
 
 ## Constructor
 
@@ -68,7 +68,8 @@ Construct the master and resolve the bus signals sitting under `prefix`.
 
 **Optional Parameters:**
 - **`field_config`** (AXISFieldConfigs) - Field configuration (creates default if None)
-- **`timeout_cycles`** (int) - Maximum cycles to wait for ready (default: 1000)
+- **`timeout_cycles`** (int) - TREADY wait after which the stall is logged and counted (default: 1000)
+- **`stall_fail_cycles`** (int or None) - TREADY wait after which the test fails (default: 100000; via `**kwargs`)
 - **`mode`** (str) - Protocol mode ('skid', 'blocking', etc.)
 - **`bus_name`** (str) - Bus/channel name for identification
 - **`pkt_prefix`** (str) - Packet field prefix
@@ -235,7 +236,7 @@ print(f"Queue depth: {stats['queue_depth']}, Busy: {stats['is_busy']}")
 Things the master handles without being asked:
 
 - **TREADY backpressure**: the pipeline holds TVALID and waits — it never drops a beat because the slave wasn't ready.
-- **Timeout protection**: if TREADY stays low for `timeout_cycles`, the pipeline raises instead of hanging your test forever.
+- **Stall protection**: if TREADY stays low for `stall_fail_cycles`, the pipeline fails the test instead of hanging it or passing it silently.
 - **Zero-bubble streaming**: beats queued back-to-back go out back-to-back when TREADY stays high.
 - **Timing randomization**: pass a randomizer at construction if you want a less perfectly-behaved source.
 

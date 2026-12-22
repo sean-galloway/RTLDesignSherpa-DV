@@ -42,6 +42,11 @@ from .gaxi_component_base import (
     GAXIComponentBase,
 )
 
+# READY wait past which a GAXIMaster fails the test (issue #93). Real designs
+# hold READY low for thousands of cycles (a bridge 8:1 downsize ~2047, an onyx
+# WriteUnique past 1000), so this is a deadlock backstop, not a latency bound.
+DEFAULT_STALL_FAIL_CYCLES = 100_000
+
 
 class GAXIMaster(GAXIComponentBase, BusDriver):
     """
@@ -60,6 +65,9 @@ class GAXIMaster(GAXIComponentBase, BusDriver):
     - Maintains exact timing compatibility with existing code
     """
 
+    # class default too, for instances built without __init__ (unit tests)
+    stall_fail_cycles: Optional[int] = DEFAULT_STALL_FAIL_CYCLES
+
     def __init__(
         self,
         dut: DutHandle,
@@ -68,6 +76,7 @@ class GAXIMaster(GAXIComponentBase, BusDriver):
         clock: ClockSignal,
         field_config: FieldConfigInput,
         timeout_cycles: int = 1000,
+        stall_fail_cycles: Optional[int] = DEFAULT_STALL_FAIL_CYCLES,
         mode: str = "skid",
         bus_name: str = "",
         pkt_prefix: str = "",
@@ -91,7 +100,12 @@ class GAXIMaster(GAXIComponentBase, BusDriver):
             prefix: Bus prefix
             clock: Clock signal
             field_config: Field configuration
-            timeout_cycles: Maximum cycles to wait for responses
+            timeout_cycles: READY wait, in cycles, after which the stall is
+                logged and counted. A report only: VALID stays asserted.
+            stall_fail_cycles: READY wait, in cycles, after which the master
+                fails the test with AssertionError (issue #93). None turns it
+                off. Default DEFAULT_STALL_FAIL_CYCLES. Can also be set on the
+                instance, e.g. on an AXI4 requester's aw_channel.
             mode: Protocol mode ('skid', 'blocking', etc.)
             bus_name: Bus/channel name
             pkt_prefix: Packet field prefix
@@ -129,6 +143,7 @@ class GAXIMaster(GAXIComponentBase, BusDriver):
         )
 
         self.timeout_cycles = timeout_cycles
+        self.stall_fail_cycles = stall_fail_cycles
 
         # Pipeline logging and state tracking
         self.pipeline_debug = pipeline_debug or super_debug
@@ -317,6 +332,14 @@ class GAXIMaster(GAXIComponentBase, BusDriver):
 
                 self._log_pipeline_transition("phase3", "transaction_complete", "transaction successful")
 
+            except AssertionError:
+                # a test failure (the stall bound): never swallowed, or the
+                # test passes on a stalled bus (issue #93)
+                self.stats.record_transaction_failed("stall", "READY never came")
+                self.phase_statistics['error_count'] += 1
+                self.transfer_busy = False
+                self.transmit_coroutine = None
+                raise
             except Exception as e:
                 self.log.error(f"Master({self.title}) Pipeline exception: {e}")
                 self._log_pipeline_transition("any", "error_recovery", f"exception: {e}")
@@ -401,6 +424,9 @@ class GAXIMaster(GAXIComponentBase, BusDriver):
         # onyx, which had granted the write a slot, waited forever for it
         # (basalt TASK-001 step 7 rig, seed 51179). Liveness is the test's
         # monitors' and time limit's call ("timeouts belong to the monitor").
+        # stall_fail_cycles is the backstop for a stall that never ends: past
+        # it the master fails the test, so a deadlock cannot pass a test that
+        # does not wait for the beat itself (issue #93).
         timeout_counter = 0
         reported = False
         while True:
@@ -431,6 +457,12 @@ class GAXIMaster(GAXIComponentBase, BusDriver):
                                "holding VALID (a master may not withdraw it)")
                 self.phase_statistics['timeout_count'] += 1
                 self.stats.record_timeout()
+
+            if self.stall_fail_cycles is not None and timeout_counter >= self.stall_fail_cycles:
+                msg = (f"Master({self.title}) Phase2: no READY after {timeout_counter} cycles "
+                       f"(stall_fail_cycles {self.stall_fail_cycles}); failing the test")
+                self.log.error(msg)
+                raise AssertionError(msg)
 
     async def _xmit_phase3(self, transaction):
         """

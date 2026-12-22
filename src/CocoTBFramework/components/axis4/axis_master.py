@@ -170,8 +170,8 @@ class AXISMaster(GAXIMaster):
             strb_list: Optional list of strobe values (if None, auto-generate)
 
         Returns:
-            True if successful (a handshake timeout raises TestFailure from
-            the GAXI pipeline)
+            True if successful (a READY stall past stall_fail_cycles fails
+            the test with AssertionError from the GAXI pipeline)
         """
         if not data_list:
             return True
@@ -202,8 +202,8 @@ class AXISMaster(GAXIMaster):
             packet: AXISPacket to send
 
         Returns:
-            True if successful (a handshake timeout raises TestFailure from
-            the GAXI pipeline)
+            True if successful (a READY stall past stall_fail_cycles fails
+            the test with AssertionError from the GAXI pipeline)
         """
         if self.log and self.super_debug:
             self.log.debug(f"AXISMaster '{self.title}': Sending packet {packet}")

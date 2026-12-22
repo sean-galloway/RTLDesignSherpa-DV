@@ -118,3 +118,94 @@ def test_ready_timeout_holds_valid_and_reports_once():
     assert len(timeouts) == 1 and g.phase_statistics['timeout_count'] == 1
     assert any('no READY after 4 cycles' in e for e in errors)
     assert any('READY after 10 cycles' in e for e in errors)
+
+
+def _stalled_master(ready_edge, timeout_cycles, stall_fail_cycles):
+    """A GAXIMaster with READY rising on edge `ready_edge` (None: never)."""
+    edges = {'n': 0}
+
+    class CountingEdge(FakeEdge):
+        def __await__(self):
+            edges['n'] += 1
+            yield from super().__await__()
+
+    class Ready:
+        @property
+        def value(self):
+            return 1 if ready_edge is not None and edges['n'] >= ready_edge else 0
+
+    valids, errors = [], []
+    g = object.__new__(GAXIMaster)
+    g.pipeline_debug = False
+    g.phase_statistics = collections.defaultdict(int)
+    g.timeout_cycles = timeout_cycles
+    g.stall_fail_cycles = stall_fail_cycles
+    g.title = 'AW_Master'
+    g.clock = object()
+    g.ready_sig = Ready()
+    g.log = SimpleNamespace(error=lambda msg, *a, **k: errors.append(msg),
+                            debug=lambda *a, **k: None)
+    g.stats = SimpleNamespace(record_timeout=lambda: None)
+    g._drive_signals = lambda txn: True
+    g._assign_valid_value = lambda v: valids.append(v)
+    g._clear_data_bus = lambda: valids.append('cleared')
+    return g, edges, valids, errors, CountingEdge
+
+
+def test_stall_past_fail_bound_fails_the_test():
+    """READY never comes: past stall_fail_cycles the master raises
+    AssertionError (a test failure), with VALID still held (issue #93)."""
+    g, edges, valids, errors, edge = _stalled_master(None, 4, 20)
+    with patch.object(gaxi_master_mod, 'RisingEdge', edge):
+        with pytest.raises(AssertionError, match='no READY after 20 cycles'):
+            asyncio.run(g._xmit_phase2(SimpleNamespace()))
+    assert edges['n'] == 20
+    assert valids == [1], f"VALID must not be withdrawn: {valids}"
+    assert g.phase_statistics['timeout_count'] == 1
+
+
+def test_late_ready_inside_fail_bound_passes():
+    """A long but finite wait (past timeout_cycles, inside the fail bound)
+    completes: the bound is a deadlock backstop, not a latency limit."""
+    g, edges, valids, errors, edge = _stalled_master(15, 4, 20)
+    with patch.object(gaxi_master_mod, 'RisingEdge', edge):
+        assert asyncio.run(g._xmit_phase2(SimpleNamespace())) is True
+    assert edges['n'] == 15
+
+
+def test_fail_bound_none_waits_forever():
+    """stall_fail_cycles=None turns the bound off."""
+    g, edges, valids, errors, edge = _stalled_master(500, 4, None)
+    with patch.object(gaxi_master_mod, 'RisingEdge', edge):
+        assert asyncio.run(g._xmit_phase2(SimpleNamespace())) is True
+    assert edges['n'] == 500
+
+
+def test_pipeline_does_not_swallow_the_stall_failure():
+    """The transmit pipeline catches Exception for recovery; the stall
+    AssertionError must pass through it (before #93 it was swallowed)."""
+    g = object.__new__(GAXIMaster)
+    g.title = 'AW_Master'
+    g.transmit_queue = collections.deque([SimpleNamespace()])
+    g.phase_statistics = collections.defaultdict(int)
+    failed = []
+    g.stats = SimpleNamespace(record_transaction_start=lambda: 0,
+                              record_transaction_failed=lambda *a: failed.append(a))
+    g.log = SimpleNamespace(error=lambda *a, **k: None, debug=lambda *a, **k: None)
+    g._log_pipeline_transition = lambda *a, **k: None
+
+    async def _none(*a, **k):
+        return None
+
+    async def _stall(txn):
+        raise AssertionError('no READY')
+    g.wait_cycles = _none
+    g._xmit_phase1 = _none
+    g._xmit_phase2 = _stall
+    g._assign_valid_value = lambda v: None
+    g._clear_data_bus = lambda: None
+    with patch.object(gaxi_master_mod, 'get_sim_time', lambda *a: 0), \
+            pytest.raises(AssertionError, match='no READY'):
+        asyncio.run(g._transmit_pipeline())
+    assert failed and failed[0][0] == 'stall'
+    assert g.transfer_busy is False and g.transmit_coroutine is None

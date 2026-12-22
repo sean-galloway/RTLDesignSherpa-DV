@@ -44,7 +44,7 @@ Inherits common functionality from GAXIComponentBase and extends CocoTB BusDrive
 ```python
 class GAXIMaster(GAXIComponentBase, BusDriver):
     def __init__(self, dut, title, prefix, clock, field_config,
-                 timeout_cycles=1000, mode='skid', bus_name='', pkt_prefix='',
+                 timeout_cycles=1000, stall_fail_cycles=100000, mode='skid', bus_name='', pkt_prefix='',
                  multi_sig=False, randomizer=None, memory_model=None,
                  log=None, super_debug=False, pipeline_debug=False,
                  signal_map=None, protocol_type='gaxi_master', **kwargs)
@@ -56,7 +56,8 @@ class GAXIMaster(GAXIComponentBase, BusDriver):
 - `prefix`: Bus prefix
 - `clock`: Clock signal
 - `field_config`: Field configuration
-- `timeout_cycles`: Timeout for handshake operations (default: 1000)
+- `timeout_cycles`: READY wait after which the stall is logged and counted (default: 1000). A report only: VALID stays up.
+- `stall_fail_cycles`: READY wait after which the master fails the test with `AssertionError` (default: 100000; `None` turns it off)
 - `mode`: GAXI mode ('skid', 'fifo_mux', 'fifo_flop')
 - `bus_name`: Bus/channel name
 - `pkt_prefix`: Packet field prefix
@@ -221,8 +222,9 @@ The GAXIMaster uses a structured 3-phase pipeline:
 
 ### Phase 2: Drive and Handshake
 - Drives the transaction's fields and raises valid
-- Waits for ready, up to `timeout_cycles`
-- A timeout here isn't fatal — the pipeline recovers, counts it, and moves on
+- Waits for ready, holding valid and the payload however long it takes (a master may not withdraw VALID)
+- Past `timeout_cycles` it logs `no READY after N cycles` once and counts a timeout; when READY comes it logs how long it waited
+- Past `stall_fail_cycles` it raises `AssertionError` and the test fails, even if the test never awaits this send. The pipeline does not catch it
 
 ### Phase 3: Complete Transfer
 - Drops valid and clears the data bus
@@ -392,16 +394,14 @@ async def send_burst_transactions(master, base_addr, count):
 @cocotb.test()
 async def test_error_recovery(dut):
     master = GAXIMaster(dut, "ErrorMaster", "", clock, field_config,
-                       timeout_cycles=100,  # Short timeout for testing
+                       timeout_cycles=100,       # report after 100 cycles
+                       stall_fail_cycles=2000,   # fail the test after 2000
                        pipeline_debug=True)
-    
-    try:
-        # This might timeout if slave is not ready
-        packet = master.create_packet(addr=0x1000, data=0x12345678)
-        await master.send(packet)
-        
-    except Exception as e:
-        log.error(f"Transaction failed: {e}")
+
+    # If the slave never raises ready, this fails the test with
+    # AssertionError after 2000 cycles; do not catch it.
+    packet = master.create_packet(addr=0x1000, data=0x12345678)
+    await master.send(packet)
         
         # Check pipeline state
         debug_info = master.get_pipeline_debug_info()
@@ -494,7 +494,7 @@ master = GAXIMaster(..., pipeline_debug=False) # Production
 
 ### 2. **Size the Timeout to the Test**
 
-A short timeout fails fast when the slave never answers; a long one rides out real backpressure. Pick based on which failure you're hunting.
+`timeout_cycles` only reports, so it can be short. `stall_fail_cycles` fails the test: set it shorter to catch a hang fast, longer (or `None`) when the test holds ready low on purpose.
 
 ```python
 # Short timeout for fast testing

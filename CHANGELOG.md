@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **A GAXI READY stall that never ends fails the test** (#93).
+  `GAXIMaster` takes `stall_fail_cycles` (default 100000, `None` turns it
+  off): past it the master raises `AssertionError`, and the transmit
+  pipeline no longer swallows it, so the test fails even when it never
+  awaits the stalled send. `timeout_cycles` stays a report (since 1.3.0
+  VALID is held past it). Every GAXI-based driver gets the bound: the AXI4,
+  AXI5, AXI3 and ACE channel drivers (the slave BFMs' R and B drivers
+  included), AXIS and AXI-Lite. Set it on a channel
+  (`m.aw_channel.stall_fail_cycles`) for a test that holds READY low longer
+  on purpose.
+- `axis_master` docstrings and docs said a timeout raised cocotb's
+  `TestFailure`, which cocotb 2.x removed and which the pipeline swallowed
+  anyway.
+
 ## [1.3.1] - 2026-12-21
 
 ### Fixed

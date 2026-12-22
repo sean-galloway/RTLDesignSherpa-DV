@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.3.2] - 2026-12-22
+
 ### Fixed
 
 - **A GAXI READY stall that never ends fails the test** (#93).
